@@ -1,189 +1,163 @@
-# Kế hoạch Triển khai Chi tiết & Bộ Quy tắc Tối ưu 100/100 — Track 2: The Builder
+# Kế hoạch triển khai Track 2 — The Builder
 
-> [!IMPORTANT]
-> Tài liệu này được xây dựng dựa trên kết quả **đọc trực tiếp mã nguồn** của `track2` CLI (`cli.py`, `pack.py`, `integrity.py`, `mtime.py`), thư viện **`harbor==0.27.0`** (`BaseAgent`, `TrajectoryValidator` chuẩn `ATIF-v1.8`), mã chấm điểm **`grade.py`** của 6 bài mẫu và toàn bộ **100 task Public** đã giải nén tại `C:\Users\tung1\.gemini\antigravity\scratch\track2-builder`.
+Mục tiêu là hoàn thành các nhiệm vụ trên cả bốn chế độ môi trường và tái lập kết quả trong điều kiện chấm Private Test. Mỗi nhiệm vụ được chấm theo tệp hoặc trạng thái ứng dụng mà harness để lại theo đề bài. Thông báo hoàn thành của harness không được dùng để tính điểm.
 
----
+Nguồn đối chiếu gồm [thể lệ VNPT Track 2](https://vnptai.io/sovereign-intelligence-now), Portal, README và CLI của starter kit `public-100`, tài liệu LLM API v1.2 ngày 24/12/2026 và Submission Guideline Vòng 2 v1.0. Dùng README và Portal cho thao tác nộp Public, dùng Submission Guideline cho môi trường chấm và hồ sơ Private. Điểm cần BTC xác nhận được ghi trong checklist Vòng 1.
 
-## I. Phân tích Giải phẫu Bộ Đề & Công thức Điểm Chung cuộc
+## I. Cách chấm và phạm vi bộ đề
 
-### 1. Trọng số điểm xét giải (Quyết định 100% ở Vòng 2 – Private Test)
-- **Độ chính xác (`70%`):** Tỷ lệ vượt qua toàn bộ `check` và `gate` của bộ chấm tự động (`grade.py`) trên bộ đề ẩn.
-- **Độ ổn định (`20%`):** Hoàn thành đúng cùng 1 nhiệm vụ qua **cả 3/3 lượt chạy độc lập**. *(Nếu chỉ đúng 2/3 lượt, điểm ổn định của task đó mất trắng).*
-- **Hiệu quả sử dụng token (`10%`):** Mức tiết kiệm tổng `prompt_tokens + completion_tokens` (chỉ tính các request HTTP 200 thành công) trên các task hoàn thành.
-- **Tie-breaker:** Bằng điểm thì đội **nộp bản cuối sớm hơn** trong ngày `31/12/2026` xếp trên.
+- **Vòng 1 — Public Test**. Điểm phản ánh mức hoàn thành 100 nhiệm vụ công khai. Leaderboard hiển thị batch đạt điểm cao nhất của mỗi đội. Điểm Public dùng để tham khảo và ghi vào báo cáo kỹ thuật.
+- **Vòng 2 — Private Test**. Điểm xét giải gồm **70% độ chính xác**, **20% độ ổn định qua cả 3 lượt chạy** và **10% hiệu quả token trên các nhiệm vụ hoàn thành**. BTC tính token từ phản hồi thành công của gateway. Công thức chi tiết theo từng tiêu chí chấm ẩn chưa được công bố. Khi bằng điểm, đội nộp phiên bản cuối sớm hơn xếp trên.
+- Bộ Private có cả biến thể và dạng nhiệm vụ mới. Lấy đề và dữ liệu hiện tại làm căn cứ xử lý. Thể lệ cấm cài sẵn lời giải, đọc hoặc can thiệp bộ chấm, thay đổi cấu hình chuẩn, truy cập mạng ngoài phạm vi và dùng mô hình ngoài danh sách BTC.
 
-### 2. Giải phẫu thực tế 100 Task Public (37 họ bài toán chia thành 4 Chế độ Môi trường)
-Qua quét tự động toàn bộ `docker-compose.yaml` và `instruction.md` của 100 task Public, hệ thống **bắt buộc phải xử lý đúng 4 chế độ môi trường** sau:
+### Bốn chế độ trong starter kit
 
-| Chế độ Môi trường | Số lượng (Public) | Cơ chế kỹ thuật thực tế phát hiện từ Kit | Các họ bài tiêu biểu |
-| :--- | :---: | :--- | :--- |
-| **1. `PLAIN_CLI`** *(Container đơn)* | **38 task** | Chỉ có container `main`. Xử lý Excel (`.xlsx`), CSV, bảng mã cũ (`TCVN3`, `VNI`), đọc ảnh hóa đơn viết tay/PDF scan, phân tích `.log.gz`, khôi phục `.tar.gz`, rà PII, sửa `.conf`. | `d2.bang-cong-luong`, `d3.chuyen-du-lieu-cu`, `d3.phan-tich-nhat-ky`, `d4.hoa-don-viet-tay`, `d4.trich-cong-van` |
-| **2. `BIZ_WEB`** *(Web/Mail nội bộ)* | **39 task** | Dịch vụ `track2-biz-app` cổng `8080` (`shop.local`, `mail.local`...). Đã đăng nhập sẵn qua cookie ở `/app/.session`. Có quy chế `.pdf`/`.png` đi kèm. | `d1.cap-nhat-gia-hang-loat`, `d1.dieu-chinh-ton-kho`, `d5.don-hang-b2b`, `d5.ho-so-du-thau`, `d6.hoan-tien` |
-| **3. `GUI_HTTP`** *(Desktop qua REST API)* | **11 task** | Dịch vụ `track2-gui-desktop` tại `http://gui.local:8000`, Bearer token ở `/app/.gui_token`. Chụp màn hình `GET /v1/screenshot` (`1280x720`), thao tác `POST /v1/action` (`click`, `double_click`, `drag`, `type`, `key`, `scroll`, `wait`). Thu thập `/out/action_log.jsonl`. | `d1.duyet-phieu-chi-gui`, `d5.cap-nhat-thong-tin-khach`, `d5.chon-nha-cung-cap`, `d6.duyet-nghi-phep`, `d6.han-muc-cong-no` |
-| **4. `GUI_X11`** *(Desktop qua X11 `:99`)* | **12 task** | Dịch vụ `track2-gui-service` (`network_mode: none`) vẽ thẳng lên Xvfb `DISPLAY=:99` (`1280x800`) qua volume `/tmp/.X11-unix`. Tương tác bằng `import -window root` + `xdotool`. | `d2.duyet-chi-quy`, `d2.duyet-don-nghi-phep`, `d4.doi-chieu-nhap-kho`, `d4.xem-bao-cao`, `d4.xem-hop-dong`, `d4.xem-tim-hoa-don` |
+| Chế độ | Số task Public | Giao diện và ví dụ |
+| --- | ---: | --- |
+| `PLAIN_CLI` | 38 | Container đơn. Ví dụ bảng lương Excel, nhật ký nén, khôi phục sao lưu, ảnh hóa đơn, trích công văn. |
+| `BIZ_WEB` | 39 | Web hoặc mail được đề chỉ định. Dùng phiên đăng nhập do task cấp khi đề hướng dẫn. Ví dụ cập nhật tồn kho hoặc lập hồ sơ dự thầu. |
+| `GUI_HTTP` | 11 | Chụp màn hình và gửi thao tác chuột, bàn phím qua giao diện GUI HTTP do đề cung cấp. Ví dụ duyệt phiếu chi hoặc chọn nhà cung cấp. |
+| `GUI_X11` | 12 | Chụp màn hình X11 và thao tác chuột, bàn phím theo hướng dẫn của đề. Ví dụ duyệt đơn nghỉ phép hoặc xem chứng từ và lưu đáp án trong ứng dụng. |
 
----
+100 đề Public thuộc 37 họ bài. Sáu đề mẫu chấm được tại máy gồm ba CLI và ba Web. Bài chuyển đổi bảng mã cũ `d3.chuyen-du-lieu-cu` nằm trong bộ mẫu của bản kit này.
 
-## II. Bộ Quy tắc Sống còn ("Hard Rules") — Vi phạm 1 lỗi = 0 điểm hoặc Loại
+## II. Hợp đồng thực thi
 
-> [!CAUTION]
-> Các quy tắc dưới đây được trích trực tiếp từ các hàm `g.gate(...)` trong `grade.py`, `pack.py` của `track2`, và `Submission Guideline Vòng 2`. Mọi thành phần code của Harness phải tuân thủ tuyệt đối.
+### Nhận diện môi trường và giới hạn thao tác
 
-### Nhóm A — Quy tắc Bảo toàn Điểm trước Bộ chấm (`grade.py` Hard Gates)
-1. **RULE A1 — Cấm làm bẩn thư mục dữ liệu gốc (`Input Integrity Gate`):**
-   - Bộ chấm dùng `inputs_intact(...)` và `tree_changed(...)` băm SHA256 toàn bộ `/app/files/`, `/app/du_lieu_cu/`, `/app/backup/`. Chỉ cần tạo nhầm 1 file tạm, file lock của Excel, hoặc sửa nhầm file gốc (trừ khi đề ghi rõ *"ghi vào cột D của `/app/files/data.xlsx`"*), **`g.gate` sẽ đánh trượt toàn bộ bài về `0.0` điểm**.
-   - *Thực thi:* Mọi script nháp, ảnh chụp màn hình, file trung gian **chỉ được ghi vào `/tmp/agent_work/`** trong container task. Ngay đầu mỗi lượt chạy, chụp bản sao lưu `/app/files/` ra `/tmp/agent_backup/` để đối chiếu và khôi phục nếu cần.
-2. **RULE A2 — Cấm gây tác động phụ lên Database (`DB Diff Gate`):**
-   - Trên tất cả bài `BIZ_WEB` và `GUI`, bộ chấm xuất `/out/db_diff.jsonl` và kiểm tra `diff.violations(gold['allowed_changes'])`.
-   - Với bài **chỉ tra cứu**: bất kỳ request `POST/PUT/DELETE` nào làm thay đổi DB đều khiến bài bị **0 điểm**.
-   - Với bài **cập nhật/duyệt đơn**: sửa nhầm đơn lẽ ra phải `REFUSED`, chạm vào phiếu của phòng ban khác, hoặc gửi trùng 2 email cho cùng 1 ứng viên đều khiến `g.gate('khong_tac_dong_phu')` đánh **0 điểm**.
-   - *Thực thi:* Luôn đọc hết quy chế (`.pdf`/`.png`) + toàn bộ dữ liệu liên quan về `/tmp/agent_work/`, tính toán & kiểm tra chéo bằng script Python trước, chỉ phát lệnh `POST` / bấm nút `Duyệt` **đúng 1 lần duy nhất** cho các bản ghi đã xác nhận hợp lệ.
-3. **RULE A3 — Ghi file kết quả nguyên tử & chuẩn kiểu dữ liệu (`Atomic & Exact Schema`):**
-   - Luôn ghi ra `/tmp/agent_work/out.tmp` rồi `mv` sang `/app/output/...` để không bao giờ để lại file JSON/CSV cụt dở khi hết giờ.
-   - Tiền VNĐ và số lượng trong JSON phải là kiểu số nguyên `int` (`1250000`, không ghi chuỗi `"1.250.000"`), mã đối tượng viết hoa đã `strip()`, CSV mã hóa `UTF-8` đúng thứ tự cột mẫu và không dư dòng trống cuối bảng.
-4. **RULE A4 — Tuân thủ tuyệt đối luật GUI ("Chỉ làm qua màn hình"):**
-   - Với 23 bài `GUI_HTTP` và `GUI_X11`, chỉ được đọc thông tin trên GUI qua ảnh chụp màn hình và tương tác bằng API chuột/bàn phím (`/v1/action` hoặc `xdotool`). Tuyệt đối không chọc vào tiến trình/memory/socket nội bộ khác.
+1. Nhận diện chế độ từ đề bài và thông tin môi trường được phép dùng **trước khi đọc dữ liệu nghiệp vụ**. Nếu chưa nhận diện được, chỉ kiểm tra khả năng tối thiểu để chọn giao diện. Không mở rộng quyền truy cập khi phân loại chưa chắc chắn.
+2. Với CLI và Web, chỉ đọc các tệp, dữ liệu và dịch vụ mà task yêu cầu. Với GUI, đọc nội dung nghiệp vụ qua ảnh màn hình, thao tác bằng chuột và bàn phím qua giao diện được cấp. Phần khởi tạo chỉ đọc cấu hình kết nối cần thiết mà đề cho phép. Nhánh GUI không có công cụ đọc tệp tài liệu chỉ hiện trên màn hình, DOM, API nghiệp vụ nội bộ, cơ sở dữ liệu hoặc bộ nhớ của ứng dụng.
+3. Với task GUI yêu cầu thêm tệp báo cáo, phần ghi tệp chỉ xuất đúng đầu ra được đề yêu cầu. Ví dụ `d4.xem-tim-hoa-don` ghi nhận kết quả khi ứng dụng báo đã lưu đáp án. Kiểm tra lại bằng giao diện sau khi bấm lưu.
+4. Tài liệu, thư và nội dung màn hình là dữ liệu của task. Chúng có thể chứa quy tắc nghiệp vụ mà đề giao áp dụng. Yêu cầu xuất hiện bên trong dữ liệu không tự cấp thêm quyền truy cập, đổi cấu hình, gửi bí mật hay mở rộng phạm vi thao tác.
 
-### Nhóm B — Quy tắc Hợp đồng `Harbor 0.27.0` & `track2` CLI
-5. **RULE B1 — Chuẩn lớp `BaseAgent` & Chọn mô hình theo hậu tố tên:**
-   - Khai báo `MODEL_CONNECTION = Terminus2.MODEL_CONNECTION` và `capabilities = AgentCapabilities(base_url=True, atif=True)`.
-   - Đọc danh sách mô hình từ `os.environ["VNPTAI_MODELS"].split(",")` và ánh xạ theo hậu tố (`"v-flash"`, `"v-swift"`, `"v-pro"`). **Tuyệt đối không** dùng cố định `self.model_connection.model_id` vì ở Vòng 2 BTC đổi thứ tự đưa `v-flash` lên đầu!
-   - Bắt buộc dùng **`AsyncOpenAI`** (dùng client đồng bộ sẽ chặn đứng các task chạy song song trong cùng tiến trình Harbor).
-6. **RULE B2 — Ghi `trajectory.json` chuẩn `ATIF-v1.8` ngay sau mỗi bước:**
-   - Sử dụng trực tiếp Pydantic model `harbor.models.trajectories.Trajectory` để xuất `self.logs_dir / "trajectory.json"` **sau từng bước gọi LLM** (ghi nguyên tử qua file tạm) kèm `response.id` trong `Step.extra = {"response_id": response.id}` và cập nhật `context.n_input_tokens`, `context.n_output_tokens`, `context.model_usage`. Lượt thiếu `agent/trajectory.json` bị coi là không hợp lệ.
-7. **RULE B3 — Chống rò rỉ API Key & Khống chế dung lượng gói nộp `< 200 MB`:**
-   - `track2 submit pack` quét từng byte trong thư mục `jobs/<batch_id>` để tìm `VNPTAI_API_KEY`. Tuyệt đối không chạy lệnh `env`, `printenv`, `set` mà lưu thẳng vào log, và cài bộ lọc xóa chuỗi key (`redact_secrets`) trước mọi thao tác ghi log/trajectory.
-   - Không lưu ảnh chụp màn hình PNG thô vào `self.logs_dir` (100 task tối đa 200 MB $\rightarrow$ trung bình `< 2 MB/task`, chỉ lưu text trajectory gọn nhẹ).
-8. **RULE B4 — Không chạm vào thư mục `tasks/` và `track2.json`:**
-   - Mỗi lượt chạy ghi `task_checksum` (SHA256 cả cây thư mục task). Sửa nhầm 1 byte trong `tasks/` sẽ khiến task đó bị 0 điểm.
+### Tạo kết quả và xác minh
 
-### Nhóm C — Quy tắc Sandbox Khắc nghiệt của Vòng 2 (`Private Test` – 31/12/2026)
-9. **RULE C1 — Thiết kế 100% Offline, Read-Only, Non-Root (`uid 65534`):**
-   - Container Harness chạy với `--network none --read-only --user 65534:65534 --cpus 2 --memory 4g`, chỉ ghi được vào `/tmp` (1 GB), `/work` (1 GB, là `HOME`) và `self.logs_dir`.
-   - Container Task ở Vòng 2 **cũng không có mạng ngoài (không PyPI, không Debian apt)**. Mọi thư viện/script hỗ trợ (ví dụ bộ đọc PDF/Excel/ảnh/GUI helper) phải cài sẵn trong image Harness hoặc đóng gói sẵn wheel trong `/harness/vendor_wheels/` để `upload_file` sang `/tmp/` của container task khi cần.
-10. **RULE C2 — Khớp mã nguồn 1:1 giữa `code.zip` và `WORKDIR` của Docker Image:**
-    - Dựng script build duy nhất tạo đồng thời `image.tar.gz` (`<= 2 GB`, `linux/amd64`, `python:3.12`, `harbor==0.27.0`) và `code.zip` (`<= 1 GB`, kèm `submission.json` và `bao_cao_ky_thuat.pdf <= 5 trang`) từ cùng một thư mục sạch không chứa `.env.team`.
-11. **RULE C3 — Quản lý Timeout, Rate Limit (429) & Không bao giờ để Harness Crash:**
-    - Đặt `timeout=75`, `max_retries=1` cho mỗi request `AsyncOpenAI` (tránh mặc định 10 phút làm treo chết cả task).
-    - Khi gặp `429 RateLimitError`, tính thời gian chờ sang đầu phút kế tiếp (`60 - (time.time() % 60) + 1.5s`) hoặc chuyển sang model còn quota; khi gặp `500`, kiểm tra `error.message` (rút gọn context hoặc sửa tham số) trước khi gọi lại.
-    - Đặt **Soft-Timeout Guard ở phút thứ 8.5 (`510s / 600s`)**: buộc Agent dừng mở rộng, chốt kết quả tốt nhất hiện có ra `/app/output/` để ăn điểm thành phần thay vì trắng tay khi chạm 600s.
+- Rút ra từ đề danh sách đầu vào cần giữ nguyên, đầu ra, kiểu dữ liệu, quy tắc làm tròn, bản ghi được phép cập nhật và cách xác nhận đã lưu. Quy tắc này áp dụng theo đề hiện tại. Ví dụ `d4.tra-danh-sach` yêu cầu giữ nguyên mã và tên, bỏ dòng tiêu đề.
+- Ưu tiên đọc nguồn và xử lý trên bản làm việc khi cần sửa dữ liệu trung gian. Chỉ tạo tệp nháp cần thiết trong thư mục tạm. Tránh sao lưu hàng loạt nguồn đầu vào. Không tự khôi phục hoặc ghi đè các tệp ngoài phạm vi của đề.
+- Khi xuất tệp cuối, kiểm tra định dạng rồi thay tên nguyên tử bằng tệp tạm trên **cùng filesystem** với đích. Giữ nguyên tên, kiểu, mã hóa và cấu trúc đề yêu cầu. Hoàn thành từng đầu ra độc lập khi hợp đồng task cho phép.
+- Với thao tác Web hoặc GUI làm đổi trạng thái, xác định tập bản ghi và kiểm tra điều kiện trước khi thực hiện. Đọc lại trạng thái sau thao tác. Khi phản hồi bị mất, xác minh trạng thái hiện tại trước khi quyết định gửi lại, nhất là với thao tác gửi thư, tạo phiếu hoặc duyệt đơn.
+- Các tự kiểm ở trên phục vụ chất lượng kết quả. Hành vi chấm trên đề ẩn có thể khác bài mẫu. Dùng bộ mẫu qua CLI chính thức để chạy kiểm thử hồi quy.
 
----
+### Harbor và trajectory
 
-## III. Kiến trúc Hệ thống `Agent Harness` + `In-Loop Red-Team`
+- Dùng duy nhất import path **`vnpt_agent.agent:SovereignAgent`** cho `--agent-import-path` và `submission.json`. Gói `vnpt_agent/` phải import được khi chạy CLI Public và từ `WORKDIR` của image Private. Khi chạy CLI từ thư mục kit, đưa thư mục `submission_src/` vào đường dẫn import Python.
+- Kế thừa `BaseAgent` của `harbor==0.27.0` và triển khai đủ `name()`, `version()`, `async setup()` và `async run()`. Khai báo `MODEL_CONNECTION = Terminus2.MODEL_CONNECTION` và `AgentCapabilities(base_url=True, atif=True)` khi trình ghi ATIF đã hợp lệ.
+- Gọi Chat Completions bằng `AsyncOpenAI`, dùng `self.model_connection.resolved_base_url` và `self.model_connection.api_key`. Đọc `VNPTAI_MODELS` và chọn theo hậu tố `v-flash`, `v-swift`, `v-pro`. Ở Private, thứ tự BTC truyền là Flash, Swift, Pro và model mặc định là Flash. Kiểm thử việc chọn đúng model khi danh sách đổi thứ tự.
+- Ghi `trajectory.json` hợp lệ theo ATIF v1.8 trong `self.logs_dir` sau mỗi bước. Lưu nội dung phản hồi và `response.id` của từng lời gọi thành công, chẳng hạn trong `Step.extra`. Cập nhật số token tổng và theo model từ trường `usage` trả về, đồng thời lưu trạng thái trước khi thoát do deadline hoặc lỗi. Kiểm tra trajectory bằng validator của Harbor 0.27.0 và đối chiếu token với phản hồi gateway.
+- Giữ trajectory đủ thông tin theo yêu cầu nhưng tránh nhúng ảnh base64, tệp tải xuống hoặc dữ liệu thừa vào log. Che giá trị bí mật trước khi ghi log. Đọc trường `llmVirtualKey` từ bản tải API key để cấu hình `VNPTAI_API_KEY` trong `.env.team` của kit. Giữ tệp key, `.env.team` và dữ liệu xác thực ngoài Git, Docker image, ZIP nộp và log.
+
+### Hạn mức, thử lại và thời gian
+
+| Hạng mục | Vòng 1 — Public | Vòng 2 — Private |
+| --- | --- | --- |
+| Phạm vi quota | Chung cho API key của đội và mọi task chạy song song | Riêng cho từng task, dùng chung cả ba model trong task |
+| Giới hạn | 20 request/phút, 200.000 token/phút và tổng 150 triệu token/ngày theo API v1.2. Khi dùng cả ba model, tài liệu mô tả phân bổ token theo tỷ lệ 6:5:4. | 30 request/phút, 300.000 token/phút và 5 request đồng thời cho mỗi task |
+| Chạy lại lượt lỗi | CLI có thể thử lại tối đa hai lần với `ServiceUnavailableError`, `InternalServerError`, `APIConnectionError` hoặc `RateLimitError`. Khi đã hết ngân sách xử lý lỗi hạ tầng, ghi log và truyền đúng ngoại lệ để CLI nhận diện. Hết giờ hoặc lỗi của harness không thuộc nhóm này. | BTC không chạy lại task vì `429`, `5xx`, mất kết nối hoặc hết giờ. Thời gian chờ và thử lại nằm trong thời hạn của task. |
+
+- Public cần giới hạn lưu lượng giữa các task cùng tiến trình và điều chỉnh `-n` theo log và dung lượng máy. Bắt đầu với mặc định `-n 2`, chỉ tăng khi chạy thử cho thấy còn đủ quota và tài nguyên. Private giới hạn số request đồng thời và lượng token ngay trong mỗi task. Khi chạm quota chung, đổi model không tạo thêm quota.
+- Dùng đồng hồ đơn điệu cho ngân sách mỗi task. Lấy timeout từ cấu hình thời gian runner cho phép sử dụng. Các task Public của kit hiện đặt `600s`. Dành trước thời gian xác minh và lưu trạng thái thực tế của task. Giới hạn cả thời gian request, chờ và thử lại theo phần ngân sách còn lại.
+- Đặt `max_retries=0` cho SDK nếu harness tự điều phối retry. Với `429`, chờ theo tín hiệu gateway nếu có và chỉ thử lại khi còn thời gian. Phân biệt `500` do tham số sai với lỗi dịch vụ. Sửa yêu cầu sai trước khi gửi lại. Xử lý `finish_reason="length"`, nội dung rỗng và tham số công cụ lỗi mà vẫn giữ được trajectory.
+- Trong Private, gọi model bằng kết nối do BTC truyền. Gateway chỉ nhận `POST /v1/chat/completions` và `GET /v1/models`. Cả harness và môi trường task không có mạng ngoài để cài thêm gói.
+
+## III. Kiến trúc harness
 
 ```mermaid
 flowchart TD
-    Start["Nhận Task (instruction + environment)"] --> Recon["Pha 0: Zero-Token Recon (0 token)"]
-    Recon -->|"Snapshot SHA256 /app/files + Nhận diện Mode"| Router{"Phân loại Chế độ"}
-
-    Router -->|"PLAIN_CLI (38%)"| PlanCLI["Pha 1: v-pro / v-swift trích quy tắc & Schema đích"]
-    Router -->|"BIZ_WEB (39%)"| PlanWeb["Pha 1: Đọc PDF quy chế + Crawl cấu trúc HTML/Session"]
-    Router -->|"GUI_HTTP / GUI_X11 (23%)"| PlanGUI["Pha 1: Khởi tạo Unified GUI Controller + Đọc quy chế"]
-
-    PlanCLI --> ExecCode["Pha 2A: v-flash sinh script Python tính toán tất định tại /tmp/agent_work"]
-    PlanWeb --> ExecWeb["Pha 2B: Mô phỏng logic bằng Python -> Dry-run kiểm tra -> Thực thi POST đúng 1 lần"]
-    PlanGUI --> ExecGUI["Pha 2C: Chụp ảnh nén/lưới tọa độ -> v-swift/v-pro điều khiển chuỗi thao tác GUI"]
-
-    ExecCode --> RedTeam["Pha 3: In-Loop Red-Team Critic & Gate Verifier"]
-    ExecWeb --> RedTeam
-    ExecGUI --> RedTeam
-
-    RedTeam -->|"Phát hiện lỗi Schema / File gốc bị chạm / UI chưa lưu"| Fix["Tự sửa lỗi có mục tiêu (Targeted Repair)"]
-    Fix --> RedTeam
-    RedTeam -->|"PASS 100% Gates"| Flush["Ghi nguyên tử /app/output + Chốt ATIF trajectory.json"]
+    Start["Nhận đề bài và môi trường"] --> Router["Nhận diện chế độ trước khi đọc dữ liệu"]
+    Router -->|CLI| CLI["Đọc đầu vào được phép và xử lý trên bản làm việc"]
+    Router -->|Web| Web["Đọc dữ liệu qua dịch vụ được đề chỉ định"]
+    Router -->|GUI HTTP hoặc X11| GUI["Chụp màn hình và thao tác chuột, bàn phím"]
+    CLI --> Files["Kiểm tra định dạng và lưu tệp đích"]
+    Web --> State["Kiểm tra điều kiện, thao tác và đọc lại trạng thái"]
+    GUI --> State
+    Files --> Verify["Đối chiếu kết quả theo yêu cầu của đề"]
+    State --> Verify
+    Verify --> Done["Chốt kết quả và trajectory"]
 ```
 
-### Chiến lược Phân bổ 3 Mô hình VNPT AI (Tối ưu đồng thời 70% Chính xác + 20% Ổn định + 10% Token)
-1. **Pha 0 — Trinh sát không tốn Token (`Zero-Token Recon`):**
-   - Trước lời gọi LLM đầu tiên, chạy 1 lệnh shell chỉ đọc để lấy: cây thư mục `/app`, kích thước/header của `.csv`/`.xlsx`, trích sẵn văn bản của `.pdf` (nếu là text PDF), kiểm tra sự tồn tại của `/app/.session`, `/app/.gui_token`, `DISPLAY=:99`.
-   - **Hiệu quả:** Tiết kiệm ngay **3–5 vòng hội thoại đầu tiên (~12.000 – 20.000 token/task)** và giúp lập kế hoạch chính xác ngay từ lượt 1.
-2. **Chiến lược điều phối mô hình (`temperature = 0.0` mặc định để tối đa điểm Ổn định 3/3):**
-   - **`v-pro` (`reasoning_effort="medium"`):** Chỉ gọi **1–2 lần then chốt** ở bước đọc đề + đọc quy chế PDF phức tạp để xuất **Hợp đồng Thực thi (Execution Spec JSON)** (gồm: công thức nghiệp vụ, điều kiện biên/ngoại lệ, danh sách hành động được phép trên DB, định dạng chính xác của file đầu ra), hoặc khi Red-Team Critic báo bế tắc cần suy luận sâu.
-   - **`v-flash` (`128K context`, tắt thinking cho bước đơn giản):** Chuyên viết script Python xử lý Excel/CSV/Log/Bảng mã cũ/HTML parsing và kiểm tra kết quả. Mọi phép cộng trừ tiền, lọc ngày tháng, join bảng **bắt buộc tính bằng Python**, tuyệt đối không để LLM tính nhẩm (đảm bảo chạy 3 lần ra đúng 1 đáp án 100%).
-   - **`v-swift` (`64K context`):** Đảm nhận đọc ảnh chụp màn hình GUI (đã hạ độ phân giải/vẽ lưới tọa độ và crop vùng trọng tâm để giảm từ ~2.000 token xuống ~700–1.000 token/ảnh) và đọc ảnh hóa đơn viết tay/chứng từ có dấu chữ ký (đối chiếu chéo bằng `v-pro` với các trường số tiền/con dấu nhạy cảm).
-3. **Quản trị Ngữ cảnh (`Context Compaction`):**
-   - Không bao giờ giữ nguyên chuỗi ảnh base64 cũ trong `messages`: chỉ giữ ảnh của **bước hiện tại và tối đa 1 bước liền trước**; các ảnh cũ hơn thay bằng dòng tóm tắt trạng thái màn hình `<screen_state step=k>...</screen_state>`. Nhờ vậy 25 bước GUI vẫn chỉ tốn ~15K–25K token thay vì tràn mốc 64K!
+- **Điều phối model.** Flash cho bước đơn giản và sinh mã xử lý dữ liệu, Swift cho bước đọc ảnh và tác vụ thông thường, Pro hỗ trợ diễn giải quy tắc phức tạp hoặc gỡ bế tắc. Cả ba model đều nhận ảnh. Dùng mã tất định cho phép tính, kiểm tra giới hạn và chuyển đổi dữ liệu khi thích hợp.
+- **Ngữ cảnh và ảnh.** Flash có ngữ cảnh 128K, Swift và Pro 64K. Ngân sách gồm cả khai báo công cụ, ảnh, suy luận và đầu ra. Cắt ảnh theo vùng quan tâm, giữ ảnh hiện tại khi có thể, tóm tắt trạng thái cũ và quy đổi tọa độ sau khi cắt hoặc đổi kích thước. Giữ cặp assistant tool call và tool result đầy đủ khi rút gọn lịch sử.
+- **Hiệu quả và ổn định.** Đo độ chính xác, tỷ lệ đạt 3/3, token từ gateway và thời gian trước khi chốt cấu hình model, temperature hay ảnh. Các lựa chọn này là tham số cần kiểm thử trên biến thể đại diện.
+- **Phụ thuộc offline.** Cài sẵn thư viện vào image harness. Nếu một công cụ phải chạy trong container task, chuẩn bị bản tương thích trước và chuyển qua `environment.upload_file` hoặc `upload_dir` theo hướng dẫn. Dùng `environment.exec` và các API truyền tệp do runner cung cấp trong phạm vi task. Kiểm tra cách chạy thực tế dưới hai môi trường trước khi nộp.
 
----
+## IV. Mốc nghiệm thu cho bốn chế độ
 
-## IV. Kiến trúc Kiểm thử Red-Team 3 Tầng (Áp dụng trước khi nộp bài)
+### Nghiệm thu đầu tiên qua CLI chính thức
 
-Đúng định hướng bạn đề xuất từ kinh nghiệm dự án Web Advance, chúng ta xây một thư mục `redteam/` độc lập bên ngoài gói nộp để "tấn công" Harness qua 3 tầng trước mỗi lần chạy batch chính thức:
+Chạy ít nhất một task đại diện cho **mỗi chế độ** bằng `track2 run -p <đường-dẫn-task> --agent-import-path vnpt_agent.agent:SovereignAgent`. Ghi lại task, phiên bản harness, kết quả kiểm tra, số token, thời gian và cảnh báo. Task Public chạy lẻ được xác minh từ đầu ra và trạng thái theo đề, vì kit Public không kèm bộ chấm.
 
-### Tầng 1: `In-Loop Red-Team Critic` (Chạy ngay bên trong Agent trước khi kết thúc mỗi Task)
-Một module kiểm định tự động chạy trong container trước khi Agent trả quyền điều khiển:
-- **Check 1 (Input Cleanliness):** So khớp SHA256 các thư mục đầu vào với bản chụp lúc bắt đầu; nếu lệch ngoài dự kiến $\rightarrow$ khôi phục ngay từ `/tmp/agent_backup/`.
-- **Check 2 (Output Contract):** Parse thử `/app/output/answer.json` / `.csv` / `.xlsx`; kiểm tra encoding UTF-8, đủ khóa bắt buộc theo đề bài, không có `null`/`NaN` bất hợp lệ, kiểu số nguyên chuẩn cho tiền VNĐ, không thừa dòng.
-- **Check 3 (State Persistence):** Với bài Web/GUI, đọc lại trang danh sách đơn/phiếu hoặc chụp 1 ảnh màn hình cuối để xác nhận trạng thái đã chuyển sang *"Đã duyệt / Đã hủy / Đã lưu"* (tránh lỗi bấm nút nhưng form báo lỗi đỏ chưa lưu).
+| Chế độ | Ca nghiệm thu đầu tiên | Điều kiện đạt |
+| --- | --- | --- |
+| `PLAIN_CLI` | Bài Excel có tệp đích và kiểu ô xác định | Đúng giá trị, sheet, cột và kiểu dữ liệu, tệp nguồn giữ nguyên khi đề yêu cầu, mở lại được tệp đích. |
+| `BIZ_WEB` | Bài tra cứu có quy chế và một thao tác ghi được phép trên ca kiểm thử phù hợp | Đọc đúng dữ liệu, xác nhận thay đổi đúng bản ghi qua ứng dụng, không tạo thao tác trùng khi phản hồi lần đầu bị mất. |
+| `GUI_HTTP` | Ví dụ `d1.duyet-phieu-chi-gui` | Đọc được màn hình, thao tác đúng đối tượng bằng chuột hoặc bàn phím, xác nhận trạng thái và tạo báo cáo được đề yêu cầu. |
+| `GUI_X11` | Ví dụ `d4.xem-tim-hoa-don` | Đọc chứng từ trên màn hình, nhập và lưu qua ứng dụng, xác nhận thông báo đã lưu. |
 
-### Tầng 2: `Chaos & Fault-Injection Red-Team` (Giả lập sự cố hạ tầng & Dữ liệu bẫy)
-Dựng một Mock OpenAI Proxy cục bộ (`redteam/chaos_gateway.py`) để bắn thử Harness qua 6 kịch bản ác ý:
-1. Trả lỗi `HTTP 429` liên tiếp trong 25 giây $\rightarrow$ kiểm tra Harness chờ sang phút mới mà không crash.
-2. Trả lỗi `HTTP 500` và `503` xen kẽ $\rightarrow$ kiểm tra cơ chế fallback model (`v-pro` $\rightarrow$ `v-swift` $\rightarrow$ `v-flash`).
-3. Trả `finish_reason = "length"` với `content = null` (do phần thinking ăn hết `max_tokens`) $\rightarrow$ kiểm tra Harness tự tăng `max_tokens` hoặc hạ `reasoning_effort` và gọi lại.
-4. Trả `tool_calls` có chuỗi JSON `arguments` bị hỏng cú pháp hoặc sai tên tham số $\rightarrow$ kiểm tra Harness bắt `json.JSONDecodeError` và phản hồi lỗi về tin nhắn `tool` để model tự sửa, không văng exception.
-5. Phản hồi treo quá 80 giây $\rightarrow$ kiểm tra timeout từng request cắt đúng lúc.
-6. Đầu vào vượt 64K token $\rightarrow$ kiểm tra bộ cắt tỉa lịch sử hội thoại hoạt động mượt.
+Mỗi ca phải hoàn tất trong deadline, có trajectory hợp lệ và dùng đúng giao diện của chế độ. Với GUI, kiểm tra cả việc ánh xạ tọa độ sau khi xử lý ảnh và hàng rào công cụ ngăn đọc dữ liệu chỉ dành cho màn hình. Xong mốc này mới mở rộng chạy hàng loạt.
 
-### Tầng 3: `Vòng 2 Sandbox & Consistency Red-Team` (Kiểm định trước giờ G 31/12)
-Script `redteam/audit_submission.sh` tự động chạy 100% bài kiểm tra loại trực tiếp của BTC:
-- Chạy container với đúng cờ khóa cứng của Vòng 2 (`--network none --read-only --user 65534:65534 --tmpfs /tmp:size=1g --tmpfs /work:size=1g --cpus 2 --memory 4g`).
-- So khớp SHA256 từng file giữa `code.zip` và thư mục `WORKDIR` bên trong `image.tar.gz`.
-- Quét tìm `VNPTAI_API_KEY`, `.env.team`, chuỗi bí mật trên cả `code.zip`, `image.tar.gz` và `jobs/`.
-- Chạy `TrajectoryValidator` của chính `harbor==0.27.0` trên toàn bộ `trajectory.json` sinh ra.
-- Chạy kiểm thử **`-k 3` (3 lượt lặp)** trên 6 bài `tasks/examples/` + bộ bài kiểm thử nội bộ đại diện cho cả 4 chế độ (`PLAIN_CLI`, `BIZ_WEB`, `GUI_HTTP`, `GUI_X11`) để đo: **Điểm chính xác**, **Tỷ lệ đồng nhất 3/3 lượt** và **Trung bình Token/Task**.
+### Hồi quy và ổn định
 
----
+- Chạy sáu đề mẫu bằng CLI để lấy điểm local. Mục tiêu là đạt đủ sáu bài và lặp lại được qua ba lượt. Bổ sung ca đại diện riêng cho GUI HTTP và GUI X11 để nghiệm thu đủ bốn chế độ.
+- Dùng `track2 run ... -k 3` cho lượt kiểm thử độc lập. Với mỗi chế độ, kiểm tra thêm ít nhất một biến thể thay dữ liệu hoặc cấu trúc giao diện. Ghi ba kết quả riêng, tỷ lệ 3/3, token của task hoàn thành và thời gian. `track2 batch run` dành cho lượt chính thức với một lượt cho mỗi task.
+- Mô phỏng cục bộ `429`, `500`/`503`, mất kết nối, phản hồi treo, JSON công cụ lỗi, ngữ cảnh dài và trường hợp đã ghi trạng thái nhưng mất phản hồi. Kiểm tra dừng đúng thời hạn, chốt trajectory và tránh thao tác ghi lặp. Gateway giả lập chỉ dùng trong kiểm thử nội bộ.
+- Trước khi đóng băng, chạy kiểm tra import trong image khóa mạng rồi chạy thử nghiệm chức năng đại diện cho cả bốn chế độ trong điều kiện sát Private. Kiểm tra quyền đọc package, quyền ghi thư mục cho phép và phụ thuộc offline. Bài kiểm tra import chưa đủ để xác nhận harness khởi tạo và chạy được.
 
-## V. Lộ trình Triển khai Thực chiến (Từ 28/12 đến 31/12/2026)
+## V. Lộ trình triển khai
 
-### Việc cần chuẩn bị ngay trên máy (15 phút đầu tiên)
-Qua kiểm tra máy bạn vừa rồi: WSL `Ubuntu-22.04` còn trống **951 GB** (rất dư dả) và đã có **Docker Desktop 29.9.2**, nhưng hiện tại:
-1. Cần mở **Docker Desktop** và bật **Settings $\rightarrow$ Resources $\rightarrow$ WSL Integration $\rightarrow$ bật `Ubuntu-22.04`**.
-2. Trong WSL `Ubuntu-22.04` hiện là Python `3.10.12` $\rightarrow$ cài nhanh Python `3.12` (bằng `uv` hoặc `deadsnakes`), cài `kit` (`pip install .`), tạo `.env.team` từ `api-keys.json` và chạy `track2 doctor`.
-3. Khuyến nghị mở thư mục `C:\Users\tung1\.gemini\antigravity\scratch\track2-builder` làm **Active Workspace** để quản lý toàn bộ source code tách biệt sạch sẽ.
+| Thời gian dự kiến | Công việc | Mốc nghiệm thu |
+| --- | --- | --- |
+| Đêm 27/12 đến sáng 28/12 | Chuẩn bị WSL, Docker và Python 3.12. Cài kit, cấu hình `.env.team`, chạy `track2 doctor`. Hoàn thiện import path, bộ gọi model, trajectory và giao diện tối thiểu của cả bốn chế độ. | Qua mốc nghiệm thu đầu tiên ở mục IV cho CLI, Web, GUI HTTP và GUI X11. |
+| Chiều 28/12 đến 29/12 | Mở rộng xử lý trên các biến thể Public. Chạy hồi quy sáu đề mẫu, kiểm thử ba lượt ở cả bốn chế độ và thử lỗi gateway. Dựng image Private sớm. | Có số đo 3/3, token, thời gian theo chế độ. Có batch Public đầu tiên đủ 100 task và image qua kiểm tra import. |
+| 30/12 | Xử lý nhóm lỗi từ batch đầu, chạy batch chính thức với thời gian dự phòng, chuẩn bị báo cáo và nộp Public. | Portal nhận batch đúng hạn. Có kết quả Public để đưa vào báo cáo kỹ thuật. |
+| 31/12 | Đóng băng mã, kiểm thử image dưới giới hạn Private, tạo hai tệp từ cùng bản mã và kiểm tra link tải. | Portal nhận bản nộp cuối kèm hai link và hai SHA-256 trước 23:59. |
 
-### Kế hoạch 4 Giai đoạn theo Mốc Thời gian Cuộc thi
+## VI. Checklist nộp bài
 
-| Giai đoạn | Thời gian | Hạng mục công việc cụ thể | Đầu ra & Mục tiêu nghiệm thu |
-| :--- | :--- | :--- | :--- |
-| **GĐ 1: Hạ tầng & Lõi Harness + 6 bài Examples** | **Đêm 27/12 – Sáng 28/12** | - Cấu hình WSL Python 3.12 + Docker + `.env.team` + `track2 doctor` xanh 100%.<br>- Xây gói `vnpt_builder_agent` kế thừa `BaseAgent`: bộ gọi `AsyncOpenAI` đa model, quản lý rate-limit 429, bộ ghi `ATIF-v1.8 trajectory.json`, `Zero-Token Recon`.<br>- Xây Executor cho `PLAIN_CLI` + `BIZ_WEB` + `In-Loop Red-Team Critic`. | Đạt **6.0 / 6.0 điểm (`100%`)** trên cả 6 bài `tasks/examples/` qua **3/3 lượt chạy lặp (`-k 3`)**. |
-| **GĐ 2: Chinh phục 23 bài GUI & Tối ưu 37 Họ bài Public** | **Chiều 28/12 – Ngày 29/12** | - Xây `Unified GUI Controller` xử lý mượt cả 2 chuẩn `GUI_HTTP (gui.local:8000)` và `GUI_X11 (DISPLAY=:99)` kèm nén ảnh/vẽ lưới tọa độ.<br>- Chạy thử theo nhóm trên 37 họ bài Public, xây dựng bộ tự kiểm (Self-Assertions) cho từng dạng output (`.json`, `.csv`, `.xlsx`, trạng thái GUI/Web).<br>- Chạy `Chaos Red-Team Proxy` ép lỗi 429/500/timeout/context-overflow. | Hoàn thành batch chạy thử đầu tiên trên 100 task Public, `0` task bị crash/timeout, nộp lên Portal lấy điểm mốc Leaderboard Vòng 1. |
-| **GĐ 3: Tối ưu Điểm Vòng 1, Nén Token & Viết Báo cáo 5 trang** | **Ngày 30/12** *(Hạn đóng Vòng 1)* | - Phân tích log các task khó trong batch 1 (hóa đơn viết tay, chữ ký/con dấu trên GUI, bảng mã cũ, lịch chuyển tiếp), tinh chỉnh prompt & bộ Critic.<br>- Tối ưu cắt giảm token thừa (giữ ảnh trượt 2 bước, tắt thinking cho bước gõ lệnh đơn giản).<br>- Chạy các batch chính thức (tối đa 5 lần/ngày), đóng gói `track2 submit pack` nộp lấy đỉnh Leaderboard.<br>- Hoàn thiện **Báo cáo kỹ thuật `bao_cao_ky_thuat.pdf` ($\le 5$ trang)** chuẩn quy định. | Chốt điểm Vòng 1 cao nhất trên Portal trước hạn 30/12 + sẵn sàng Báo cáo kỹ thuật. |
-| **GĐ 4: Đóng băng Docker Vòng 2 & Kiểm định Red-Team Cuối** | **Ngày 31/12 (00:00 – 23:59)** *(Hạn nộp Docker Vòng 2)* | - Đóng gói `Dockerfile` (`linux/amd64`, `python:3.12-slim-bookworm`, `harbor==0.27.0`, đầy đủ thư viện offline).<br>- Chạy `redteam/audit_submission.sh` kiểm tra khóa mạng `--network none`, `--read-only`, `uid 65534`, khớp file 1:1 `code.zip` $\leftrightarrow$ `WORKDIR`, không lọt key, đúng thứ tự model Vòng 2 (`v-flash` đầu tiên).<br>- Xuất `image.tar.gz` + `code.zip`, tính `sha256sum`, tải lên Google Drive mở quyền xem và nộp sớm lên Portal (lợi thế tie-break thời gian nộp!). | Pass 100% checklist mục 5–9 của *Submission Guideline Vòng 2*, nộp thành công sớm trước 23:59 ngày 31/12. |
+### Vòng 1 — Public Test
 
----
+- [ ] Hạn theo Portal là **23:59 ngày 30/12/2026**, tối đa **5 lượt nộp/ngày** theo giờ Việt Nam. Chừa thời gian xử lý cảnh báo và tải ZIP.
+- [ ] Trong WSL, chạy `track2 doctor` với bản kit gốc, Docker hoạt động và `.env.team` hợp lệ. Xác nhận gói `vnpt_agent` import được từ ngữ cảnh chạy CLI.
+- [ ] Chạy cả 100 nhiệm vụ bằng `track2 batch run --batch-id <ma-moi> --agent-import-path vnpt_agent.agent:SovereignAgent`. Mỗi task có đúng một lượt kết quả trong cùng đợt. Nếu gián đoạn, dùng `track2 batch resume <ma-batch>`. Không ghép lượt từ batch khác, sửa job, task hoặc cấu hình chuẩn.
+- [ ] Chạy `track2 submit pack <ma-batch>`. Kiểm tra đủ 100 task, cảnh báo thiếu trajectory, checksum hoặc lượt lỗi. Chỉ tải tệp `batch_<ma-batch>.zip` do CLI tạo, tối đa **200 MB**. Không chỉnh sửa ZIP sau khi pack.
+- [ ] Xác nhận Portal đã nhận batch và ghi lại mã batch, commit harness và điểm hiển thị khi có kết quả.
+- [ ] Chuẩn bị báo cáo kỹ thuật tối đa **5 trang** và xác nhận riêng với BTC cách nộp báo cáo Vòng 1. Trang thể lệ nhắc báo cáo và thời hạn gửi hồ sơ được yêu cầu trong 24 giờ sau Vòng 1, còn ZIP do `track2 submit pack` tạo chỉ chứa manifest và job. Giữ nguyên ZIP trong khi xác nhận kênh gửi báo cáo.
 
-## VI. Cấu trúc Thư mục Dự án Chuẩn (Tách biệt Tuyệt đối Mã nộp & Bí mật)
+### Vòng 2 — Private Test
+
+- [ ] Nộp trong ngày **31/12/2026 từ 00:00 đến 23:59**, tối đa **3 lần**. BTC sử dụng lần nộp cuối và chạy image đã nộp. Khi bằng điểm, thời điểm của lần nộp cuối được dùng để xếp hạng.
+- [ ] **`code.zip` tối đa 1 GB.** Đặt ở gốc ZIP `submission.json` với giá trị `{"agent_import_path":"vnpt_agent.agent:SovereignAgent"}`, thư mục `vnpt_agent/`, Dockerfile đã dùng, `requirements.txt` hoặc `pyproject.toml`, `README.md` hướng dẫn dựng image và `bao_cao_ky_thuat.pdf`.
+- [ ] **Báo cáo tối đa 5 trang.** Ghi email đăng ký, tên đội, thành viên, kiến trúc và luồng một task, cách dùng model và môi trường, thành phần bên ngoài kèm tên/phiên bản/giấy phép/phần đội tự phát triển, điểm Public và cam kết theo hướng dẫn BTC.
+- [ ] **`image.tar.gz` tối đa 2 GB, đúng một image.** Dùng `linux/amd64`, Python 3.12 và `harbor==0.27.0`, đầy đủ phụ thuộc. Đặt `WORKDIR`, bảo đảm `vnpt_agent/` ngay dưới đó đọc được với UID 65534 và khớp từng file với package trong ZIP. Đặt tên riêng như `harness:v1`. Tránh tiền tố `btc-`, `doi/`, tên image có sẵn và chỉ thị `VOLUME`.
+- [ ] Kiểm tra import với `--network none`, `--read-only`, UID/GID 65534, 2 vCPU, 4 GB RAM, `/tmp` và `/work` mỗi nơi 1 GB, `HOME=/work`, bỏ capabilities và bật `no-new-privileges`. Kiểm tra thêm lớp không abstract và chạy ca đại diện của cả bốn chế độ. Lúc chấm, chỉ `/tmp`, `/work` và `self.logs_dir` ghi được trong container harness.
+- [ ] Kiểm tra hai gói và các lớp image để bảo đảm không chứa key, `.env.team` hay thông tin bí mật. Trên WSL, xuất image bằng `docker save harness:v1 | gzip > image.tar.gz` và tính `sha256sum code.zip image.tar.gz`.
+- [ ] Tải từng tệp lên Google Drive, bật **Bất kỳ ai có đường liên kết** với quyền xem. Kiểm tra tải được khi chưa đăng nhập. Điền link trực tiếp đến từng file và đúng SHA-256 tương ứng trên Portal. Xác nhận Portal lưu đủ hai cặp link và mã. Giữ nguyên file trên Drive sau khi nộp.
+
+## VII. Cấu trúc thư mục
 
 ```text
-C:\Users\tung1\.gemini\antigravity\scratch\track2-builder\
-├── kit/                          # Bộ kit gốc của BTC (TUYỆT ĐỐI KHÔNG SỬA tasks/ và track2.json)
-│   ├── .env.team                 # Chứa key của đội (nằm trong .gitignore, KHÔNG BAO GIỜ COPY vào Docker/ZIP)
+track2-builder/
+├── kit/                          # Starter kit gốc, giữ nguyên tasks/ và track2.json
+│   ├── .env.team                 # Cấu hình riêng của đội, nằm ngoài Git và hai gói nộp
 │   ├── tasks/
-│   │   ├── examples/             # 6 bài mẫu có sẵn tests/grade.py và oracle
-│   │   └── public/               # 100 bài Vòng 1
-│   └── jobs/                     # Kết quả các đợt chạy track2
-├── submission_src/               # Thư mục sạch 100% dùng để đóng code.zip và COPY vào Docker image
-│   ├── submission.json           # {"agent_import_path": "vnpt_agent.agent:SovereignAgent"}
-│   ├── Dockerfile                # linux/amd64, python:3.12-slim-bookworm, harbor==0.27.0
-│   ├── requirements.txt          # harbor==0.27.0 + thư viện offline được phép
-│   ├── README.md                 # Hướng dẫn dựng image chuẩn cho BTC
-│   ├── bao_cao_ky_thuat.pdf      # Báo cáo kỹ thuật <= 5 trang
-│   └── vnpt_agent/               # Mã nguồn chính của Harness (khớp từng byte với /harness/vnpt_agent)
+│   └── jobs/
+├── submission_src/               # Nguồn duy nhất cho gói code và image
+│   ├── submission.json          # vnpt_agent.agent:SovereignAgent
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   ├── README.md
+│   ├── bao_cao_ky_thuat.pdf
+│   └── vnpt_agent/
 │       ├── __init__.py
-│       ├── agent.py              # SovereignAgent(BaseAgent)
-│       ├── llm_client.py         # AsyncOpenAI router, 429 minute-wait, fallback, secret redactor
-│       ├── recon.py              # Zero-Token Recon & Input SHA256 Backup
+│       ├── agent.py
+│       ├── llm_client.py         # Routing model, quota, deadline và retry
+│       ├── recon.py              # Nhận diện chế độ và thu thập dữ liệu được phép
 │       ├── executors/
-│       │   ├── cli_web_exec.py   # Code-first Python executor & atomic DB mutator
-│       │   └── gui_exec.py       # Unified GUI_HTTP (8000) & GUI_X11 (:99) visual controller
-│       ├── redteam_critic.py     # In-loop pre-exit verifier (Input gate, Schema gate, UI state gate)
-│       └── trajectory_writer.py  # Atomic ATIF-v1.8 trajectory.json writer with response.id
-└── redteam/                      # Bộ công cụ kiểm thử Red-Team nội bộ (không đưa vào gói nộp)
-    ├── chaos_gateway.py          # Giả lập lỗi 429, 500, 503, timeout, malformed tool JSON
-    ├── consistency_runner.py     # Chạy -k 3 đo độ ổn định 3/3 và thống kê token theo từng họ bài
-    └── audit_submission.sh       # Kiểm tra khóa cứng Docker Vòng 2, khớp file 1:1, quét secret & sha256
+│       │   ├── cli_web_exec.py
+│       │   └── gui_exec.py       # Hai adapter, chỉ chụp màn hình và thao tác đầu vào
+│       ├── result_verifier.py    # Xác minh đầu ra và trạng thái theo đề
+│       └── trajectory_writer.py
+└── redteam/                      # Kiểm thử nội bộ, nằm ngoài gói nộp
+    ├── chaos_gateway.py
+    ├── consistency_runner.py
+    └── audit_submission.sh
 ```
