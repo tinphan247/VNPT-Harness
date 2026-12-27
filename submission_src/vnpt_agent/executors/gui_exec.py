@@ -10,13 +10,13 @@ from __future__ import annotations
 import json
 import re
 import shlex
+from pathlib import PurePosixPath
 from typing import Any
-
-from harbor.environments.base import BaseEnvironment
 
 from ..llm_client import GatewayLLMClient
 from ..recon import ReconInfo
 from ..result_verifier import verify_expected_outputs
+from ..runtime import TaskEnvironment
 from ..trajectory_writer import TrajectoryRecorder
 
 GUI_TOOLS: list[dict[str, Any]] = [
@@ -70,7 +70,7 @@ GUI_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "finish",
-            "description": "Call ONLY after confirming all GUI actions are saved and any required /app/output file is written.",
+                "description": "Confirm the saved state visible in the latest screenshot and any required output file.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -92,7 +92,7 @@ Quy tắc bắt buộc:
 
 
 async def _capture_and_overlay_http(
-    environment: BaseEnvironment, gui_url: str, token: str
+    environment: TaskEnvironment, gui_url: str, token: str
 ) -> tuple[bool, str, str | None]:
     """Capture screenshot from gui.local:8000, draw coordinate grid, downscale slightly for token efficiency."""
     py = r'''
@@ -155,7 +155,7 @@ def _extract_xy(args: dict[str, Any]) -> tuple[int | None, int | None]:
 
 
 async def _exec_gui_http_action(
-    environment: BaseEnvironment, gui_url: str, token: str, args: dict[str, Any]
+    environment: TaskEnvironment, gui_url: str, token: str, args: dict[str, Any]
 ) -> str:
     act = args.get("action")
     if act == "screenshot":
@@ -195,7 +195,7 @@ with urllib.request.urlopen(req, timeout=20) as r:
     return f"Action {act} exit={res.return_code}: {(res.stdout or res.stderr or '').strip()[:300]}"
 
 
-async def _capture_and_overlay_x11(environment: BaseEnvironment) -> tuple[bool, str, str | None]:
+async def _capture_and_overlay_x11(environment: TaskEnvironment) -> tuple[bool, str, str | None]:
     py = r'''
 import base64, io, json, os, subprocess
 os.makedirs("/tmp/agent_work", exist_ok=True)
@@ -230,7 +230,7 @@ except Exception:
         return False, f"X11 screenshot error: {(res.stderr or res.stdout or '')[:300]}", None
 
 
-async def _exec_gui_x11_action(environment: BaseEnvironment, args: dict[str, Any]) -> str:
+async def _exec_gui_x11_action(environment: TaskEnvironment, args: dict[str, Any]) -> str:
     act = args.get("action")
     if act == "screenshot":
         return "Captured fresh screenshot."
@@ -299,15 +299,60 @@ def _compact_gui_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     return out
 
 
+def _allowed_json_outputs(expected_outputs: list[str]) -> set[str]:
+    output_root = PurePosixPath("/app/output")
+    allowed = set()
+    for name in expected_outputs:
+        path = PurePosixPath(name)
+        if (
+            path.is_relative_to(output_root)
+            and path.suffix == ".json"
+            and ".." not in path.parts
+            and name == path.as_posix()
+        ):
+            allowed.add(name)
+    return allowed
+
+
+async def _write_output_json(environment: TaskEnvironment, path: str, data: dict[str, Any]) -> str:
+    script = """
+import json, os, sys, tempfile
+from pathlib import Path
+
+path = Path(sys.argv[1])
+if path.resolve() != path:
+    raise ValueError("Output path must not traverse a symbolic link")
+path.parent.mkdir(parents=True, exist_ok=True)
+fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".output-")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as output:
+        json.dump(json.loads(sys.argv[2]), output, ensure_ascii=False, indent=2, allow_nan=False)
+    os.replace(tmp, path)
+finally:
+    Path(tmp).unlink(missing_ok=True)
+print("Wrote", path)
+"""
+    command = f"python3 -c {shlex.quote(script)} {shlex.quote(path)} {shlex.quote(json.dumps(data))}"
+    result = await environment.exec(command, timeout_sec=10)
+    if result.return_code != 0:
+        return f"Unable to write output: {(result.stderr or result.stdout or '')[:300]}"
+    return f"Wrote {path}"
+
+
 async def run_gui_task(
     *,
-    environment: BaseEnvironment,
+    environment: TaskEnvironment,
     llm: GatewayLLMClient,
     recorder: TrajectoryRecorder,
     instruction: str,
     recon: ReconInfo,
 ) -> None:
     is_http = recon.mode == "GUI_HTTP"
+    allowed_outputs = _allowed_json_outputs(recon.expected_outputs)
+    tools = [
+        tool for tool in GUI_TOOLS
+        if tool["function"]["name"] != "write_output_json" or allowed_outputs
+    ]
 
     async def snap() -> tuple[bool, str, str | None]:
         if is_http:
@@ -323,17 +368,16 @@ async def run_gui_task(
     recorder.add_system_step(GUI_SYSTEM_PROMPT)
     recorder.add_user_step(user_intro)
 
-    first_content: Any = user_intro
-    if ok and b64:
-        first_content = [
-            {"type": "text", "text": user_intro},
-            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-        ]
-
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": GUI_SYSTEM_PROMPT},
-        {"role": "user", "content": first_content},
+        {"role": "user", "content": user_intro},
     ]
+    screen_ready = bool(ok and b64)
+    if screen_ready:
+        messages.append({
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}],
+        })
 
     max_steps = 30
     recent_actions: list[str] = []
@@ -353,11 +397,12 @@ async def run_gui_task(
         result = await llm.chat(
             role=role,
             messages=compacted,
-            tools=GUI_TOOLS,
+            tools=tools,
             tool_choice="auto",
             max_tokens=2048,
             temperature=0.0,
             reasoning_effort=effort,
+            parallel_tool_calls=False,
         )
 
         assistant_msg: dict[str, Any] = {"role": "assistant", "content": result.content}
@@ -373,20 +418,12 @@ async def run_gui_task(
         messages.append(assistant_msg)
 
         if not result.tool_calls:
-            recorder.add_agent_step(
-                model_name=result.model,
-                message=result.content or "",
-                response_id=result.response_id,
-                prompt_tokens=result.prompt_tokens,
-                completion_tokens=result.completion_tokens,
-                cached_tokens=result.cached_tokens,
-            )
-            messages.append({"role": "user", "content": "Hãy dùng `gui_action`, `write_output_json` hoặc gọi `finish`."})
+            messages.append({"role": "user", "content": "Hãy dùng công cụ GUI được cung cấp hoặc gọi `finish`."})
             continue
 
-        observations: list[tuple[str | None, str]] = []
         need_snap = False
         finished = False
+        mixed_with_action = any(call["name"] == "gui_action" for call in result.tool_calls)
 
         for tc in result.tool_calls:
             cid = tc["id"]
@@ -395,68 +432,46 @@ async def run_gui_task(
 
             if "_error" in args:
                 obs_text = f"Tool argument error: {args['_error']}"
-                messages.append({"role": "tool", "tool_call_id": cid, "content": obs_text})
-                observations.append((cid, obs_text))
-                continue
-
-            if name == "gui_action":
-                if is_http:
+            elif finished:
+                obs_text = "Task already confirmed complete."
+            elif name == "gui_action":
+                if need_snap:
+                    obs_text = "Wait for the screenshot before issuing another GUI action."
+                elif not screen_ready and args.get("action") != "screenshot":
+                    obs_text = "Capture a fresh screenshot before attempting a GUI action."
+                    need_snap = True
+                elif is_http:
                     obs_text = await _exec_gui_http_action(
                         environment, recon.gui_url or "http://gui.local:8000", recon.gui_token or "", args
                     )
+                    need_snap = True
                 else:
                     obs_text = await _exec_gui_x11_action(environment, args)
-                messages.append({"role": "tool", "tool_call_id": cid, "content": obs_text})
-                observations.append((cid, obs_text))
-                need_snap = True
-
+                    need_snap = True
+                screen_ready = False
             elif name == "write_output_json":
                 out_path = str(args.get("path", ""))
                 data_obj = args.get("data")
-                if not out_path.startswith("/app/output/"):
-                    obs_text = "Error: path must be inside /app/output/"
+                if out_path not in allowed_outputs:
+                    obs_text = "Error: the task does not specify this JSON output path."
+                elif not isinstance(data_obj, dict):
+                    obs_text = "Error: data must be a JSON object."
                 else:
-                    py_w = (
-                        "import json, os, sys; p, d = sys.argv[1], sys.argv[2]; "
-                        "os.makedirs(os.path.dirname(p), exist_ok=True); "
-                        "tmp = p + '.tmp'; "
-                        "open(tmp, 'w', encoding='utf-8').write(json.dumps(json.loads(d), ensure_ascii=False, indent=2)); "
-                        "os.replace(tmp, p); print('Wrote', p)"
-                    )
-                    w_res = await environment.exec(
-                        f"python3 -c {shlex.quote(py_w)} {shlex.quote(out_path)} {shlex.quote(json.dumps(data_obj, ensure_ascii=False))}",
-                        timeout_sec=10,
-                    )
-                    obs_text = (w_res.stdout or w_res.stderr or "").strip()
-                messages.append({"role": "tool", "tool_call_id": cid, "content": obs_text})
-                observations.append((cid, obs_text))
-
+                    obs_text = await _write_output_json(environment, out_path, data_obj)
             elif name == "finish":
-                ok_out, vmsg = await verify_expected_outputs(environment, recon.expected_outputs)
-                if ok_out:
-                    obs_text = f"Verified outputs OK:\n{vmsg}"
-                    messages.append({"role": "tool", "tool_call_id": cid, "content": obs_text})
-                    observations.append((cid, obs_text))
-                    finished = True
+                if mixed_with_action or not screen_ready:
+                    obs_text = "CANNOT FINISH YET: confirm the saved state from a fresh screenshot in a separate turn."
+                    need_snap = True
+                elif not isinstance(args.get("summary"), str) or not args["summary"].strip():
+                    obs_text = "CANNOT FINISH YET: describe the saved state visible in the latest screenshot."
                 else:
-                    obs_text = f"CANNOT FINISH YET:\n{vmsg}"
-                    messages.append({"role": "tool", "tool_call_id": cid, "content": obs_text})
-                    observations.append((cid, obs_text))
+                    ok_out, vmsg = await verify_expected_outputs(environment, recon.expected_outputs)
+                    obs_text = f"{'Verified outputs OK' if ok_out else 'CANNOT FINISH YET'}:\n{vmsg}"
+                    finished = ok_out
             else:
                 obs_text = f"Unknown tool: {name}"
-                messages.append({"role": "tool", "tool_call_id": cid, "content": obs_text})
-                observations.append((cid, obs_text))
-
-        recorder.add_agent_step(
-            model_name=result.model,
-            message=result.content or "",
-            response_id=result.response_id,
-            tool_calls=result.tool_calls,
-            observations=observations,
-            prompt_tokens=result.prompt_tokens,
-            completion_tokens=result.completion_tokens,
-            cached_tokens=result.cached_tokens,
-        )
+            messages.append({"role": "tool", "tool_call_id": cid, "content": obs_text})
+            recorder.add_tool_observation(result.step_id, cid, obs_text)
 
         if finished:
             break
@@ -474,7 +489,8 @@ async def run_gui_task(
                     "hoặc cần double_click / cuộn `scroll`) và đổi tọa độ/hành động khác."
                 )
             ok_s, s_info, new_b64 = await snap()
-            if ok_s and new_b64:
+            screen_ready = bool(ok_s and new_b64)
+            if screen_ready:
                 messages.append(
                     {
                         "role": "user",
@@ -484,3 +500,5 @@ async def run_gui_task(
                         ],
                     }
                 )
+            else:
+                messages.append({"role": "user", "content": "Ảnh màn hình chưa lấy được. Hãy chụp lại để xác minh."})

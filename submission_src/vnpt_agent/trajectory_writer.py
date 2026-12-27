@@ -68,6 +68,15 @@ class TrajectoryRecorder:
             return None
         return redact_secrets(val, self.secrets)
 
+    def _clean_arguments(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self._clean(value)
+        if isinstance(value, dict):
+            return {self._clean(key): self._clean_arguments(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._clean_arguments(item) for item in value]
+        return value
+
     def add_user_step(self, message: str) -> None:
         self.steps.append(
             Step(
@@ -99,20 +108,17 @@ class TrajectoryRecorder:
         reasoning_content: str | None = None,
         reasoning_effort: str | None = None,
         tool_calls: list[dict[str, Any]] | None = None,
-        observations: list[tuple[str | None, str]] | None = None,
         prompt_tokens: int = 0,
         completion_tokens: int = 0,
         cached_tokens: int = 0,
-        llm_call_count: int = 1,
-    ) -> None:
-        if llm_call_count > 0:
-            self.total_prompt_tokens += prompt_tokens
-            self.total_completion_tokens += completion_tokens
-            self.total_cached_tokens += cached_tokens
-            mu = self.model_usage.setdefault(model_name, ModelUsage())
-            mu.n_input_tokens += prompt_tokens
-            mu.n_output_tokens += completion_tokens
-            mu.n_cache_tokens += cached_tokens
+    ) -> int:
+        self.total_prompt_tokens += prompt_tokens
+        self.total_completion_tokens += completion_tokens
+        self.total_cached_tokens += cached_tokens
+        usage = self.model_usage.setdefault(model_name, ModelUsage())
+        usage.n_input_tokens += prompt_tokens
+        usage.n_output_tokens += completion_tokens
+        usage.n_cache_tokens += cached_tokens
 
         tc_models: list[ToolCall] | None = None
         if tool_calls:
@@ -120,51 +126,41 @@ class TrajectoryRecorder:
                 ToolCall(
                     tool_call_id=tc["id"],
                     function_name=tc["name"],
-                    arguments=tc.get("arguments") or {},
+                    arguments=self._clean_arguments(tc.get("arguments") or {}),
                 )
                 for tc in tool_calls
             ]
 
-        obs_model: Observation | None = None
-        if observations:
-            obs_model = Observation(
-                results=[
-                    ObservationResult(
-                        source_call_id=cid,
-                        content=self._clean(out) or "",
-                    )
-                    for cid, out in observations
-                ]
-            )
-
-        metrics_model: Metrics | None = None
-        if llm_call_count > 0:
-            metrics_model = Metrics(
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                cached_tokens=cached_tokens,
-            )
-
-        extra: dict[str, Any] | None = None
-        if response_id:
-            extra = {"response_id": response_id}
-
+        step_id = len(self.steps) + 1
         self.steps.append(
             Step(
-                step_id=len(self.steps) + 1,
+                step_id=step_id,
                 timestamp=self._now_iso(),
                 source="agent",
                 model_name=model_name,
-                reasoning_effort=reasoning_effort if llm_call_count > 0 else None,
-                reasoning_content=self._clean(reasoning_content) if llm_call_count > 0 else None,
+                reasoning_effort=reasoning_effort,
+                reasoning_content=self._clean(reasoning_content),
                 message=self._clean(message) or "",
                 tool_calls=tc_models,
-                observation=obs_model,
-                metrics=metrics_model,
-                llm_call_count=llm_call_count,
-                extra=extra,
+                metrics=Metrics(
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    cached_tokens=cached_tokens,
+                ),
+                llm_call_count=1,
+                extra={"response_id": self._clean(response_id)} if response_id else None,
             )
         )
+        self.save()
+        return step_id
+
+    def add_tool_observation(self, step_id: int, call_id: str, content: str) -> None:
+        step = self.steps[step_id - 1]
+        result = ObservationResult(source_call_id=call_id, content=self._clean(content) or "")
+        if step.observation is None:
+            step.observation = Observation(results=[result])
+        else:
+            step.observation.results.append(result)
         self.save()
 
     def build_trajectory(self) -> Trajectory:

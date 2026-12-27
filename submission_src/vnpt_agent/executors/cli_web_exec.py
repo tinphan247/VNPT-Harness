@@ -6,11 +6,10 @@ import json
 import shlex
 from typing import Any
 
-from harbor.environments.base import BaseEnvironment
-
 from ..llm_client import GatewayLLMClient
 from ..recon import ReconInfo
 from ..result_verifier import verify_expected_outputs
+from ..runtime import TaskEnvironment
 from ..trajectory_writer import TrajectoryRecorder
 
 CLI_WEB_TOOLS: list[dict[str, Any]] = [
@@ -107,7 +106,7 @@ def _compact_history(messages: list[dict[str, Any]], max_keep_tail: int = 14) ->
     return out
 
 
-async def _exec_inspect_image(environment: BaseEnvironment, path: str) -> tuple[str, str | None]:
+async def _exec_inspect_image(environment: TaskEnvironment, path: str) -> tuple[str, str | None]:
     """Read and optionally downscale an image inside container, returning (status_text, base64_png_or_none)."""
     py_script = (
         "import base64, io, os, sys; p=sys.argv[1]; "
@@ -133,7 +132,7 @@ async def _exec_inspect_image(environment: BaseEnvironment, path: str) -> tuple[
 
 async def run_cli_web_task(
     *,
-    environment: BaseEnvironment,
+    environment: TaskEnvironment,
     llm: GatewayLLMClient,
     recorder: TrajectoryRecorder,
     instruction: str,
@@ -195,16 +194,6 @@ async def run_cli_web_task(
         messages.append(assistant_msg)
 
         if not result.tool_calls:
-            recorder.add_agent_step(
-                model_name=result.model,
-                message=result.content or "",
-                response_id=result.response_id,
-                reasoning_content=result.reasoning_content,
-                reasoning_effort=effort,
-                prompt_tokens=result.prompt_tokens,
-                completion_tokens=result.completion_tokens,
-                cached_tokens=result.cached_tokens,
-            )
             # Nudge once if outputs not verified yet
             ok, vmsg = await verify_expected_outputs(environment, recon.expected_outputs)
             if ok and verified_once:
@@ -217,7 +206,6 @@ async def run_cli_web_task(
             messages.append({"role": "user", "content": nudge})
             continue
 
-        observations: list[tuple[str | None, str]] = []
         pending_images: list[tuple[str, str]] = []
         finished = False
 
@@ -228,59 +216,36 @@ async def run_cli_web_task(
 
             if "_error" in args:
                 obs_text = f"Tool argument error: {args['_error']}. Please return valid JSON."
-                messages.append({"role": "tool", "tool_call_id": cid, "content": obs_text})
-                observations.append((cid, obs_text))
-                continue
-
-            if name == "run_shell":
+            elif name == "run_shell":
                 cmd = str(args.get("command", ""))
-                tsec = min(120, max(10, int(args.get("timeout_sec") or 60)))
-                ex = await environment.exec(cmd, timeout_sec=tsec)
-                out_parts = []
-                if ex.stdout:
-                    out_parts.append(f"STDOUT:\n{ex.stdout[:6000]}")
-                if ex.stderr:
-                    out_parts.append(f"STDERR:\n{ex.stderr[:3000]}")
-                obs_text = f"exit_code={ex.return_code}\n" + ("\n".join(out_parts) if out_parts else "(no output)")
-                messages.append({"role": "tool", "tool_call_id": cid, "content": obs_text})
-                observations.append((cid, obs_text))
-
+                try:
+                    tsec = min(120, max(10, int(args.get("timeout_sec") or 60)))
+                except (ValueError, TypeError, OverflowError):
+                    obs_text = "Tool argument error: timeout_sec must be an integer."
+                else:
+                    ex = await environment.exec(cmd, timeout_sec=tsec)
+                    out_parts = []
+                    if ex.stdout:
+                        out_parts.append(f"STDOUT:\n{ex.stdout[:6000]}")
+                    if ex.stderr:
+                        out_parts.append(f"STDERR:\n{ex.stderr[:3000]}")
+                    obs_text = f"exit_code={ex.return_code}\n" + ("\n".join(out_parts) if out_parts else "(no output)")
             elif name == "inspect_image":
                 img_path = str(args.get("path", ""))
-                status_text, b64 = await _exec_inspect_image(environment, img_path)
-                messages.append({"role": "tool", "tool_call_id": cid, "content": status_text})
-                observations.append((cid, status_text))
+                obs_text, b64 = await _exec_inspect_image(environment, img_path)
                 if b64:
                     pending_images.append((img_path, b64))
-
             elif name == "finish":
                 ok, vmsg = await verify_expected_outputs(environment, recon.expected_outputs)
                 if ok:
                     obs_text = f"Verified outputs OK:\n{vmsg}"
-                    messages.append({"role": "tool", "tool_call_id": cid, "content": obs_text})
-                    observations.append((cid, obs_text))
                     finished = True
                 else:
                     obs_text = f"CANNOT FINISH YET — Output verification failed:\n{vmsg}\nFix the missing/invalid outputs first."
-                    messages.append({"role": "tool", "tool_call_id": cid, "content": obs_text})
-                    observations.append((cid, obs_text))
             else:
                 obs_text = f"Unknown tool: {name}"
-                messages.append({"role": "tool", "tool_call_id": cid, "content": obs_text})
-                observations.append((cid, obs_text))
-
-        recorder.add_agent_step(
-            model_name=result.model,
-            message=result.content or "",
-            response_id=result.response_id,
-            reasoning_content=result.reasoning_content,
-            reasoning_effort=effort,
-            tool_calls=result.tool_calls,
-            observations=observations,
-            prompt_tokens=result.prompt_tokens,
-            completion_tokens=result.completion_tokens,
-            cached_tokens=result.cached_tokens,
-        )
+            messages.append({"role": "tool", "tool_call_id": cid, "content": obs_text})
+            recorder.add_tool_observation(result.step_id, cid, obs_text)
 
         # Attach inspected images in a user message right after tool responses
         if pending_images and not finished:

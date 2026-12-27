@@ -6,10 +6,15 @@ import json
 import os
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import openai
 from openai import AsyncOpenAI
+
+from .quota import GatewayQuota, estimate_request_tokens
+from .trajectory_writer import TrajectoryRecorder
 
 
 def resolve_models(raw_models: str | None = None, fallback_model: str | None = None) -> dict[str, str]:
@@ -28,15 +33,27 @@ def resolve_models(raw_models: str | None = None, fallback_model: str | None = N
 
 @dataclass
 class LLMResult:
-    model: str
-    response_id: str | None
     content: str | None
-    reasoning_content: str | None
     tool_calls: list[dict[str, Any]]
-    finish_reason: str | None
-    prompt_tokens: int
-    completion_tokens: int
-    cached_tokens: int
+    step_id: int
+
+
+def retry_after_seconds(error: openai.RateLimitError) -> float:
+    headers = error.response.headers
+    milliseconds = headers.get("retry-after-ms")
+    retry_after = headers.get("retry-after")
+    try:
+        if milliseconds:
+            return max(0.0, float(milliseconds) / 1000)
+        if retry_after:
+            try:
+                return max(0.0, float(retry_after))
+            except ValueError:
+                date = parsedate_to_datetime(retry_after)
+                return max(0.0, (date - datetime.now(timezone.utc)).total_seconds())
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return 60 - (time.time() % 60) + 1.5
 
 
 class GatewayLLMClient:
@@ -48,13 +65,15 @@ class GatewayLLMClient:
         api_key: str,
         models: dict[str, str],
         deadline_monotonic: float,
-        reserve_sec: float = 30.0,
+        reserve_sec: float,
+        quota: GatewayQuota,
+        recorder: TrajectoryRecorder,
     ) -> None:
-        self.base_url = base_url
-        self.api_key = api_key
         self.models = models
         self.deadline = deadline_monotonic
         self.reserve_sec = reserve_sec
+        self.quota = quota
+        self.recorder = recorder
         self.client = AsyncOpenAI(
             base_url=base_url,
             api_key=api_key,
@@ -70,9 +89,6 @@ class GatewayLLMClient:
             if fallback in self.models:
                 return self.models[fallback]
         return next(iter(self.models.values()))
-
-    def remaining_sec(self) -> float:
-        return self.deadline - time.monotonic()
 
     def usable_remaining_sec(self) -> float:
         return (self.deadline - self.reserve_sec) - time.monotonic()
@@ -94,21 +110,16 @@ class GatewayLLMClient:
         current_max_tokens = max_tokens
         current_thinking = enable_thinking
         current_effort = reasoning_effort
+        estimated_input = estimate_request_tokens(messages, tools)
+        last_rate_limit: openai.RateLimitError | None = None
 
-        # Up to 3 attempts within usable deadline
         for attempt in range(3):
-            rem = self.usable_remaining_sec()
-            if rem <= 5.0:
-                raise TimeoutError("Task deadline approaching; stopping LLM call")
-
-            req_timeout = min(85.0, max(10.0, rem - 2.0))
             kwargs: dict[str, Any] = {
                 "model": model,
                 "messages": messages,
                 "max_tokens": current_max_tokens,
                 "temperature": temperature,
                 "stream": False,
-                "timeout": req_timeout,
             }
             if tools:
                 kwargs["tools"] = tools
@@ -132,22 +143,26 @@ class GatewayLLMClient:
                         kwargs["temperature"] = 1.0
                         kwargs["top_p"] = 0.95
 
+            cutoff = self.deadline - self.reserve_sec
             try:
-                resp = await self.client.chat.completions.create(**kwargs)
-                choice = resp.choices[0]
-                msg = choice.message
-
-                # Handle thinking exhausting max_tokens (content None & no tool_calls)
-                if (
-                    choice.finish_reason == "length"
-                    and not msg.content
-                    and not getattr(msg, "tool_calls", None)
-                    and attempt < 2
-                ):
-                    current_thinking = False
-                    current_effort = None
-                    current_max_tokens = min(8192, current_max_tokens * 2)
-                    continue
+                reservation = await self.quota.reserve(estimated_input + kwargs["max_tokens"], cutoff - 1)
+            except TimeoutError:
+                if last_rate_limit is not None:
+                    raise last_rate_limit
+                raise
+            req_timeout = min(85.0, self.usable_remaining_sec())
+            try:
+                async with asyncio.timeout(req_timeout):
+                    resp = await self.client.chat.completions.create(**kwargs, timeout=req_timeout)
+                last_rate_limit = None
+                usage = resp.usage
+                prompt_tokens = getattr(usage, "prompt_tokens", 0) or 0
+                completion_tokens = getattr(usage, "completion_tokens", 0) or 0
+                details = getattr(usage, "prompt_tokens_details", None)
+                reservation.tokens = getattr(usage, "total_tokens", None) or prompt_tokens + completion_tokens
+                choice = resp.choices[0] if resp.choices else None
+                msg = choice.message if choice is not None else None
+                content = getattr(msg, "content", None)
 
                 parsed_calls: list[dict[str, Any]] = []
                 for tc in getattr(msg, "tool_calls", None) or []:
@@ -167,37 +182,38 @@ class GatewayLLMClient:
                         }
                     )
 
-                usage = resp.usage
-                p_tok = getattr(usage, "prompt_tokens", 0) or 0
-                c_tok = getattr(usage, "completion_tokens", 0) or 0
-                cached = 0
-                details = getattr(usage, "prompt_tokens_details", None)
-                if details is not None:
-                    cached = getattr(details, "cached_tokens", 0) or 0
-
-                return LLMResult(
-                    model=model,
+                step_id = self.recorder.add_agent_step(
+                    model_name=model,
                     response_id=getattr(resp, "id", None),
-                    content=msg.content,
+                    message=content or "",
                     reasoning_content=getattr(msg, "reasoning_content", None),
+                    reasoning_effort=kwargs.get("reasoning_effort"),
                     tool_calls=parsed_calls,
-                    finish_reason=choice.finish_reason,
-                    prompt_tokens=p_tok,
-                    completion_tokens=c_tok,
-                    cached_tokens=cached,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    cached_tokens=getattr(details, "cached_tokens", 0) or 0,
                 )
+                if (
+                    getattr(choice, "finish_reason", None) == "length"
+                    and not content
+                    and not parsed_calls
+                    and attempt < 2
+                ):
+                    current_thinking = False
+                    current_effort = None
+                    current_max_tokens = min(8192, current_max_tokens * 2)
+                    continue
+                return LLMResult(content, parsed_calls, step_id)
 
-            except openai.RateLimitError:
+            except openai.RateLimitError as error:
+                reservation.tokens = 0
+                last_rate_limit = error
+                self.quota.defer(retry_after_seconds(error))
                 if attempt >= 2:
                     raise
-                # Wait until next minute boundary (+1.5s) if enough budget remains
-                wait_sec = (60.0 - (time.time() % 60.0)) + 1.5
-                wait_sec = min(wait_sec, 62.0)
-                if self.usable_remaining_sec() - wait_sec < 12.0:
-                    raise
-                await asyncio.sleep(wait_sec)
 
-            except (openai.APIConnectionError, openai.APITimeoutError):
+            except (openai.APIConnectionError, TimeoutError):
+                reservation.tokens = 0
                 if attempt >= 2:
                     raise
                 if self.usable_remaining_sec() < 15.0:
@@ -205,6 +221,7 @@ class GatewayLLMClient:
                 await asyncio.sleep(2.0 * (attempt + 1))
 
             except openai.InternalServerError as ise:
+                reservation.tokens = 0
                 if attempt >= 2:
                     raise
                 msg_str = str(ise).lower()
@@ -219,6 +236,7 @@ class GatewayLLMClient:
                 await asyncio.sleep(2.0)
 
             except openai.BadRequestError:
+                reservation.tokens = 0
                 # Context length or bad parameter: disable thinking and let caller compact
                 if current_thinking or current_effort:
                     current_thinking = False

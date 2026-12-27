@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
-from harbor.environments.base import BaseEnvironment
+import shlex
+
+from .runtime import TaskEnvironment
 
 
 async def verify_expected_outputs(
-    environment: BaseEnvironment,
+    environment: TaskEnvironment,
     expected_outputs: list[str],
 ) -> tuple[bool, str]:
     """Verify that expected /app/output files exist, are non-empty, and parse cleanly."""
@@ -57,8 +59,9 @@ for p in paths:
 print(json.dumps({"ok": len(issues) == 0, "issues": issues, "details": details}, ensure_ascii=False))
 '''
     res = await environment.exec(
-        f"python3 -c {json.dumps(check_script)} {json.dumps(json.dumps(expected_outputs))}",
+        f"python3 -c {shlex.quote(check_script)} {shlex.quote(json.dumps(expected_outputs))}",
         timeout_sec=15,
+        finalizing=True,
     )
     try:
         data = json.loads((res.stdout or "").strip())

@@ -15,7 +15,9 @@ from . import __version__
 from .executors.cli_web_exec import run_cli_web_task
 from .executors.gui_exec import run_gui_task
 from .llm_client import GatewayLLMClient, resolve_models
+from .quota import gateway_quota
 from .recon import detect_mode_and_recon
+from .runtime import TaskEnvironment
 from .trajectory_writer import TrajectoryRecorder
 
 INFRA_ERROR_TYPES = (
@@ -52,6 +54,10 @@ class SovereignAgent(BaseAgent):
     ) -> None:
         timeout_sec = float(os.environ.get("TRACK2_TASK_TIMEOUT_SEC", "600"))
         deadline = time.monotonic() + timeout_sec
+        reserve_sec = min(25.0, timeout_sec / 4)
+        task_environment = TaskEnvironment(environment, deadline, reserve_sec)
+        # Set TRACK2_ROUND=2 in the Private image. Unspecified runs use Public limits.
+        round_number = os.environ.get("TRACK2_ROUND", "1")
 
         base_url = self.model_connection.resolved_base_url
         api_key = self.model_connection.api_key
@@ -75,14 +81,17 @@ class SovereignAgent(BaseAgent):
             api_key=api_key,
             models=models,
             deadline_monotonic=deadline,
-            reserve_sec=25.0,
+            reserve_sec=reserve_sec,
+            quota=gateway_quota(round_number, base_url, api_key),
+            recorder=recorder,
         )
 
         try:
-            recon = await detect_mode_and_recon(environment, instruction)
+            recorder.add_system_step("Started task.")
+            recon = await detect_mode_and_recon(task_environment, instruction)
             if recon.mode in ("GUI_HTTP", "GUI_X11"):
                 await run_gui_task(
-                    environment=environment,
+                    environment=task_environment,
                     llm=llm,
                     recorder=recorder,
                     instruction=instruction,
@@ -90,19 +99,21 @@ class SovereignAgent(BaseAgent):
                 )
             else:
                 await run_cli_web_task(
-                    environment=environment,
+                    environment=task_environment,
                     llm=llm,
                     recorder=recorder,
                     instruction=instruction,
                     recon=recon,
                 )
         except INFRA_ERROR_TYPES as infra_err:
-            # Save trajectory before propagating so track2 CLI can auto-retry in Public
-            recorder.add_system_step(f"Infra error propagated for retry: {type(infra_err).__name__}")
-            recorder.populate_context(context)
-            raise
+            error_type = type(infra_err).__name__
+            if round_number != "2":
+                recorder.add_system_step(f"Infra error propagated for retry: {error_type}")
+                raise
+            recorder.add_system_step(f"Stopped after gateway failure: {error_type}")
         except TimeoutError:
             recorder.add_system_step("Stopped cleanly near task deadline.")
         finally:
             recorder.save()
             recorder.populate_context(context)
+            await llm.client.close()

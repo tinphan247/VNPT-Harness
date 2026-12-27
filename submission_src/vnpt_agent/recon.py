@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Literal
 
-from harbor.environments.base import BaseEnvironment
+from .runtime import TaskEnvironment
 
 TaskMode = Literal["PLAIN_CLI", "BIZ_WEB", "GUI_HTTP", "GUI_X11"]
 
@@ -34,7 +34,7 @@ def extract_expected_outputs(instruction: str) -> list[str]:
     return seen
 
 
-async def detect_mode_and_recon(environment: BaseEnvironment, instruction: str) -> ReconInfo:
+async def detect_mode_and_recon(environment: TaskEnvironment, instruction: str) -> ReconInfo:
     """Detect execution mode BEFORE reading business data, strictly respecting GUI boundaries."""
     expected_outputs = extract_expected_outputs(instruction)
 
@@ -135,7 +135,7 @@ for mod in ["openpyxl", "pandas", "pypdf", "fitz", "pdfplumber", "PIL", "request
         info["tools"][mod] = False
 print(json.dumps(info, ensure_ascii=False))
 '''
-    r_res = await environment.exec(f"python3 -c {json.dumps(recon_script)}", timeout_sec=25)
+    r_res = await environment.exec(f"python3 -c {shlex.quote(recon_script)}", timeout_sec=25)
     raw_json = (r_res.stdout or "").strip()
     session_cookie = None
     try:
