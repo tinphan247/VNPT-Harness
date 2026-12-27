@@ -1,0 +1,9 @@
+﻿.env
+.env.team
+api-keys.json
+kit/
+jobs/
+*.tar.gz
+*.zip
+__pycache__/
+.venv/
